@@ -10,6 +10,9 @@ from data.data_loader import (
     load_from_file,
     load_from_tushare,
 )
+from data.data_preprocessor import DataPreprocessor
+from data.data_validator import validate_data
+from utils.config import get_deepseek_api_key
 
 
 def _reset_analysis_state():
@@ -18,6 +21,127 @@ def _reset_analysis_state():
     st.session_state["subplot_indicator"] = None
     st.session_state["ai_report"] = None
     st.session_state["analysis_time"] = None
+
+
+def _get_api_key():
+    """获取 API Key，优先从 session_state，其次从 .env"""
+    api_key = st.session_state.get("api_key", "")
+    if not api_key:
+        try:
+            api_key = get_deepseek_api_key()
+        except Exception:
+            api_key = ""
+    return api_key
+
+
+def _display_preprocess_plan(plan: dict):
+    """展示 AI 识别结果，供用户确认"""
+    confidence = plan.get("confidence", "low")
+    if confidence == "high":
+        st.success(f"🔍 置信度: 高")
+    elif confidence == "medium":
+        st.warning(f"🔍 置信度: 中")
+    else:
+        st.error(f"🔍 置信度: 低（建议检查映射结果）")
+
+    # 列映射对照表
+    mapping = plan.get("column_mapping", {})
+    if mapping:
+        st.markdown("**列映射对照**")
+        mapping_data = [{"原始列": orig, "→ 标准列": target} for orig, target in mapping.items()]
+        st.dataframe(mapping_data, use_container_width=True, hide_index=True)
+
+    # 数据转换说明
+    transforms = plan.get("transformations", [])
+    if transforms:
+        st.markdown("**数据转换**")
+        for t in transforms:
+            c1, c2 = st.columns([8, 2])
+            with c1:
+                st.info(f"📌 {t.get('reason', '')}")
+            with c2:
+                st.code(t.get("expression", ""), language="python")
+
+    # 多余列
+    drop_cols = plan.get("drop_columns", [])
+    if drop_cols:
+        st.markdown(f"**将忽略的列**: {', '.join(drop_cols)}")
+
+    # AI 说明
+    notes = plan.get("notes", "")
+    if notes:
+        st.caption(f"💡 AI 说明: {notes}")
+
+
+def _run_ai_preprocessing_flow(preprocessor: DataPreprocessor, df: pd.DataFrame):
+    """AI 预处理全流程（分析 → 生成方案 → 展示结果）"""
+    status_placeholder = st.empty()
+
+    try:
+        # Step 1: 分析数据格式
+        status_placeholder.info("🤖 AI 正在分析数据格式...")
+        analysis = preprocessor.analyze(df)
+
+        # Step 2: 生成转换方案
+        status_placeholder.info("📝 AI 正在生成转换方案...")
+        plan = preprocessor.generate_plan(analysis)
+
+        # 存入 session_state 供 UI 展示
+        st.session_state["_current_plan"] = plan
+        st.session_state["_raw_data_for_plan"] = df
+
+        status_placeholder.success("✅ AI 识别完成")
+        st.rerun()
+
+    except Exception as e:
+        status_placeholder.error(
+            f"❌ AI 预处理失败: {str(e)}\n\n"
+            "已切换到手动模式，您可以直接使用数据或调整格式后重试。"
+        )
+        print(f"[AI预处理] 失败降级: {e}")
+
+
+def _execute_plan_and_redirect(preprocessor: DataPreprocessor, df: pd.DataFrame, plan: dict):
+    """执行转换 → 更新 session_state → 跳转至 K线图页面"""
+    status_placeholder = st.empty()
+
+    try:
+        status_placeholder.info("⚙️  正在执行数据转换...")
+
+        # 执行转换
+        result_df = preprocessor.execute_plan(df, plan)
+
+        # 校验转换结果
+        validation = validate_data(result_df)
+        if not validation["is_valid"]:
+            errors = "；".join(validation["errors"])
+            status_placeholder.error(
+                f"转换后数据校验不通过: {errors}\n\n请检查 AI 映射方案是否正确。"
+            )
+            return
+
+        # 存入缓存
+        preprocessor.set_cached_plan(df.columns.tolist(), plan)
+
+        # 更新 session_state
+        st.session_state["data"] = result_df
+        st.session_state["ai_preprocess_applied"] = True
+
+        # 清理临时状态
+        st.session_state.pop("_current_plan", None)
+        st.session_state.pop("_raw_data_for_plan", None)
+
+        status_placeholder.success("✅ 数据转换完成！")
+
+        # 跳转到 K线图页面
+        st.switch_page("pages/02_K线图表.py")
+
+    except Exception as e:
+        status_placeholder.error(
+            f"❌ 数据转换失败: {str(e)}\n\n"
+            "已保留原始数据，您可以手动调整格式后重试，或关闭 AI 智能识别使用默认映射。"
+        )
+        print(f"[AI预处理] 执行转换失败: {e}")
 
 
 st.title("📥 股票数据输入")
@@ -215,6 +339,67 @@ if st.session_state.get("data") is not None:
         use_container_width=True,
         hide_index=True,
     )
+
+    # ─── AI 预处理区域（新增） ─────────────────
+    st.divider()
+    st.subheader("🤖 智能数据识别")
+
+    api_key = _get_api_key()
+    enable_ai = st.toggle(
+        "启用 AI 智能识别",
+        value=True,
+        help="开启后，AI 会自动分析数据格式并建议列映射方案。"
+            "如果数据结构复杂（如列名不规范），建议开启此功能。",
+    )
+
+    if enable_ai:
+        if not api_key:
+            st.warning("⚠️ 请先在侧边栏配置 DeepSeek API Key 以使用 AI 智能识别")
+        else:
+            preprocessor = DataPreprocessor(api_key)
+            cached_plan = preprocessor.get_cached_plan(df.columns.tolist())
+
+            # 检查是否有刚生成的 plan 在 session_state 中
+            session_plan = st.session_state.get("_current_plan")
+
+            if session_plan is not None:
+                # 展示新生成的方案
+                st.success("✅ AI 识别完成，请确认以下映射方案：")
+                _display_preprocess_plan(session_plan)
+
+                col_confirm, col_cancel = st.columns(2)
+                raw_df = st.session_state.get("_raw_data_for_plan", df)
+                with col_confirm:
+                    if st.button("✔ 确认并应用", key="apply_plan", use_container_width=True):
+                        _execute_plan_and_redirect(preprocessor, raw_df, session_plan)
+                with col_cancel:
+                    if st.button("取消", key="cancel_plan", use_container_width=True):
+                        st.session_state.pop("_current_plan", None)
+                        st.session_state.pop("_raw_data_for_plan", None)
+                        st.rerun()
+
+            elif cached_plan:
+                # 有缓存 → 展示缓存的方案
+                st.info(f"📋 已找到缓存的映射方案（置信度: {cached_plan['confidence']}）")
+                _display_preprocess_plan(cached_plan)
+
+                col_confirm, col_clear = st.columns(2)
+                with col_confirm:
+                    if st.button("✔ 确认并应用", key="apply_cached", use_container_width=True):
+                        _execute_plan_and_redirect(preprocessor, df, cached_plan)
+                with col_clear:
+                    if st.button("🔄 重新识别", key="reanalyze", use_container_width=True):
+                        preprocessor.clear_cache(df.columns.tolist())
+                        st.rerun()
+            else:
+                # 无缓存 → 显示"AI 识别"按钮
+                st.info("💡 点击下方按钮让 AI 自动识别数据列映射关系")
+                if st.button("🤖 AI 智能识别格式", type="primary", use_container_width=True):
+                    _run_ai_preprocessing_flow(preprocessor, df)
+    else:
+        st.caption("AI 智能识别已关闭，将使用默认列名映射。如果数据格式不规范，建议开启此功能。")
+
+    st.divider()
 
     col1, col2, col3 = st.columns([2, 2, 6])
     with col1:

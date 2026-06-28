@@ -8,6 +8,7 @@ from data.data_source import fetch_from_akshare
 from data.data_source_tushare import fetch_from_tushare
 from data.data_validator import validate_data
 from data import REQUIRED_COLUMNS
+from data.data_preprocessor import DataPreprocessor
 
 # 列名映射（中英文 → 标准列名）
 COLUMN_MAPPING = {
@@ -82,6 +83,7 @@ def load_from_stock_code(stock_code: str, period: str = "近3月") -> dict:
         "data": df,
         "summary": validation,
         "stock_code": stock_code,
+        "needs_ai": DataPreprocessor.need_ai_preprocessing(df),
     }
 
 
@@ -183,6 +185,7 @@ def load_from_tushare(
         "summary": validation,
         "stock_code": stock_code,
         "saved_msg": saved_msg,
+        "needs_ai": DataPreprocessor.need_ai_preprocessing(df),
     }
 
 
@@ -205,4 +208,5 @@ def _process_dataframe(df: pd.DataFrame) -> dict:
         "success": True,
         "data": df,
         "summary": validation,
+        "needs_ai": DataPreprocessor.need_ai_preprocessing(df),
     }
