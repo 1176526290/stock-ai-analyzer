@@ -26,6 +26,8 @@ st.markdown("""
 # 初始化session_state
 if "data" not in st.session_state:
     st.session_state["data"] = None
+if "raw_data" not in st.session_state:
+    st.session_state["raw_data"] = None
 if "stock_code" not in st.session_state:
     st.session_state["stock_code"] = ""
 if "active_indicators" not in st.session_state:
@@ -87,38 +89,23 @@ with st.sidebar:
 
     st.markdown("**🤖 DeepSeek AI**")
     api_key_help = "从 https://platform.deepseek.com/ 获取 API Key"
-    saved_key = st.session_state.get("api_key", "")
-    if not saved_key:
-        try:
-            saved_key = get_deepseek_api_key()
-        except Exception:
-            saved_key = ""
+    saved_key = ""
+    try:
+        saved_key = get_deepseek_api_key()
+    except Exception:
+        saved_key = ""
 
-    api_key_input = st.text_input(
+    api_key = st.text_input(
         "DeepSeek API Key",
         type="password",
-        value=saved_key,
+        value=saved_key or st.session_state.get("api_key", ""),
         placeholder="输入 DeepSeek API Key",
         help=api_key_help,
-        key="sidebar_deepseek_input",
     )
 
-    col_key1, col_key2 = st.columns([1, 1])
-    with col_key1:
-        if st.button("✅ 确认", key="btn_confirm_deepseek", use_container_width=True):
-            if api_key_input.strip():
-                st.session_state["api_key"] = api_key_input.strip()
-                _save_env_var("DEEPSEEK_API_KEY", api_key_input.strip())
-                st.success("✅ DeepSeek Key 已配置")
-            else:
-                st.error("请输入 API Key")
-    with col_key2:
-        if st.button("🗑 清除", key="btn_clear_deepseek", use_container_width=True):
-            st.session_state["api_key"] = ""
-            _save_env_var("DEEPSEEK_API_KEY", "")
-            st.rerun()
-
-    if st.session_state.get("api_key") or saved_key:
+    if api_key:
+        st.session_state["api_key"] = api_key
+        _save_env_var("DEEPSEEK_API_KEY", api_key)
         st.success("✅ DeepSeek Key 已配置")
     else:
         st.warning("⚠️ 需要 Key 才能使用 AI 分析")
@@ -128,44 +115,29 @@ with st.sidebar:
     st.markdown("**🔄 Tushare**")
     ts_help = "从 https://tushare.pro 注册获取 token"
     saved_ts = st.session_state.get("tushare_token", "")
-    if not saved_ts:
-        try:
-            env_path = os.path.join(os.path.dirname(__file__), ".env")
-            if os.path.exists(env_path):
-                with open(env_path, "r", encoding="utf-8") as f:
-                    for line in f:
-                        if line.startswith("TUSHARE_TOKEN="):
-                            saved_ts = line.strip().split("=", 1)[1]
-                            break
-        except Exception:
-            pass
+    try:
+        env_path = os.path.join(os.path.dirname(__file__), ".env")
+        if os.path.exists(env_path):
+            with open(env_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("TUSHARE_TOKEN="):
+                        saved_ts = line.strip().split("=", 1)[1]
+                        break
+    except Exception:
+        pass
 
-    ts_token_input = st.text_input(
+    ts_token = st.text_input(
         "Tushare Token",
         type="password",
         value=saved_ts,
         placeholder="输入 Tushare Token",
         help=ts_help,
-        key="sidebar_tushare_input",
     )
 
-    col_ts1, col_ts2 = st.columns([1, 1])
-    with col_ts1:
-        if st.button("✅ 确认", key="btn_confirm_tushare", use_container_width=True):
-            if ts_token_input.strip():
-                ts_token_input = ts_token_input.strip()
-                st.session_state["tushare_token"] = ts_token_input
-                _save_env_var("TUSHARE_TOKEN", ts_token_input)
-                st.success("✅ Tushare Token 已配置")
-            else:
-                st.error("请输入 Token")
-    with col_ts2:
-        if st.button("🗑 清除", key="btn_clear_tushare", use_container_width=True):
-            st.session_state["tushare_token"] = ""
-            _save_env_var("TUSHARE_TOKEN", "")
-            st.rerun()
-
-    if st.session_state.get("tushare_token") or saved_ts:
+    if ts_token:
+        ts_token = ts_token.strip()
+        st.session_state["tushare_token"] = ts_token
+        _save_env_var("TUSHARE_TOKEN", ts_token)
         st.success("✅ Tushare Token 已配置")
 
     st.markdown("---")

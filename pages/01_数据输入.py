@@ -21,6 +21,7 @@ def _reset_analysis_state():
     st.session_state["subplot_indicator"] = None
     st.session_state["ai_report"] = None
     st.session_state["analysis_time"] = None
+    st.session_state["raw_data"] = None
 
 
 def _get_api_key():
@@ -144,6 +145,62 @@ def _execute_plan_and_redirect(preprocessor: DataPreprocessor, df: pd.DataFrame,
         print(f"[AI预处理] 执行转换失败: {e}")
 
 
+def _render_ai_preprocessing_section(df: pd.DataFrame):
+    """渲染 AI 智能数据识别区域"""
+    api_key = _get_api_key()
+    enable_ai = st.toggle(
+        "启用 AI 智能识别",
+        value=True,
+        help="开启后，AI 会自动分析数据格式并建议列映射方案。"
+            "如果数据结构复杂（如列名不规范），建议开启此功能。",
+    )
+
+    if enable_ai:
+        if not api_key:
+            st.warning("⚠️ 请先在侧边栏配置 DeepSeek API Key 以使用 AI 智能识别")
+        else:
+            cols_hash = DataPreprocessor._hash_columns(df.columns.tolist())
+            preprocessor = DataPreprocessor(api_key)
+            cached_plan = preprocessor.get_cached_plan(df.columns.tolist())
+
+            # 检查是否有刚生成的 plan 在 session_state 中
+            session_plan = st.session_state.get("_current_plan")
+
+            if session_plan is not None:
+                st.success("✅ AI 识别完成，请确认以下映射方案：")
+                _display_preprocess_plan(session_plan)
+
+                col_confirm, col_cancel = st.columns(2)
+                raw_df = st.session_state.get("_raw_data_for_plan", df)
+                with col_confirm:
+                    if st.button("✔ 确认并应用", key=f"apply_plan_{cols_hash}", use_container_width=True):
+                        _execute_plan_and_redirect(preprocessor, raw_df, session_plan)
+                with col_cancel:
+                    if st.button("取消", key=f"cancel_plan_{cols_hash}", use_container_width=True):
+                        st.session_state.pop("_current_plan", None)
+                        st.session_state.pop("_raw_data_for_plan", None)
+                        st.rerun()
+
+            elif cached_plan:
+                st.info(f"📋 已找到缓存的映射方案（置信度: {cached_plan['confidence']}）")
+                _display_preprocess_plan(cached_plan)
+
+                col_confirm, col_clear = st.columns(2)
+                with col_confirm:
+                    if st.button("✔ 确认并应用", key=f"apply_cached_{cols_hash}", use_container_width=True):
+                        _execute_plan_and_redirect(preprocessor, df, cached_plan)
+                with col_clear:
+                    if st.button("🔄 重新识别", key=f"reanalyze_{cols_hash}", use_container_width=True):
+                        preprocessor.clear_cache(df.columns.tolist())
+                        st.rerun()
+            else:
+                st.info("💡 点击下方按钮让 AI 自动识别数据列映射关系")
+                if st.button("🤖 AI 智能识别格式", type="primary", key=f"ai_recognize_{cols_hash}", use_container_width=True):
+                    _run_ai_preprocessing_flow(preprocessor, df)
+    else:
+        st.caption("AI 智能识别已关闭，将使用默认列名映射。如果数据格式不规范，建议开启此功能。")
+
+
 st.title("📥 股票数据输入")
 
 # 使用Tab实现四种输入方式切换
@@ -197,9 +254,18 @@ with tab2:
                 result = load_from_pasted_text(pasted_data)
             if result["success"]:
                 st.session_state["data"] = result["data"]
+                st.session_state["raw_data"] = None
                 st.session_state["stock_code"] = "粘贴数据"
                 _reset_analysis_state()
                 st.success(f"数据解析成功！共 {len(result['data'])} 条记录")
+            elif result.get("raw_data") is not None:
+                # 列映射失败，但保留了原始数据 — 交给 AI 智能识别
+                st.session_state["raw_data"] = result["raw_data"]
+                st.session_state["data"] = None
+                st.session_state["stock_code"] = "粘贴数据(待识别)"
+                _reset_analysis_state()
+                st.warning(f"默认列映射未能识别数据格式，已启用 AI 智能识别")
+                st.info("请滚动到下方「智能数据识别」区域，使用 AI 自动识别列映射关系")
             else:
                 st.error(result["error"])
 
@@ -216,9 +282,18 @@ with tab3:
             result = load_from_file(uploaded_file)
         if result["success"]:
             st.session_state["data"] = result["data"]
+            st.session_state["raw_data"] = None
             st.session_state["stock_code"] = uploaded_file.name
             _reset_analysis_state()
             st.success(f"文件读取成功！共 {len(result['data'])} 条记录")
+        elif result.get("raw_data") is not None:
+            # 列映射失败，但保留了原始数据 — 交给 AI 智能识别
+            st.session_state["raw_data"] = result["raw_data"]
+            st.session_state["data"] = None
+            st.session_state["stock_code"] = f"{uploaded_file.name}(待识别)"
+            _reset_analysis_state()
+            st.warning(f"默认列映射未能识别数据格式，已启用 AI 智能识别")
+            st.info("请滚动到下方「智能数据识别」区域，使用 AI 自动识别列映射关系")
         else:
             st.error(result["error"])
 
@@ -340,64 +415,10 @@ if st.session_state.get("data") is not None:
         hide_index=True,
     )
 
-    # ─── AI 预处理区域（新增） ─────────────────
+    # ─── AI 预处理区域 ─────────────────────────
     st.divider()
     st.subheader("🤖 智能数据识别")
-
-    api_key = _get_api_key()
-    enable_ai = st.toggle(
-        "启用 AI 智能识别",
-        value=True,
-        help="开启后，AI 会自动分析数据格式并建议列映射方案。"
-            "如果数据结构复杂（如列名不规范），建议开启此功能。",
-    )
-
-    if enable_ai:
-        if not api_key:
-            st.warning("⚠️ 请先在侧边栏配置 DeepSeek API Key 以使用 AI 智能识别")
-        else:
-            preprocessor = DataPreprocessor(api_key)
-            cached_plan = preprocessor.get_cached_plan(df.columns.tolist())
-
-            # 检查是否有刚生成的 plan 在 session_state 中
-            session_plan = st.session_state.get("_current_plan")
-
-            if session_plan is not None:
-                # 展示新生成的方案
-                st.success("✅ AI 识别完成，请确认以下映射方案：")
-                _display_preprocess_plan(session_plan)
-
-                col_confirm, col_cancel = st.columns(2)
-                raw_df = st.session_state.get("_raw_data_for_plan", df)
-                with col_confirm:
-                    if st.button("✔ 确认并应用", key="apply_plan", use_container_width=True):
-                        _execute_plan_and_redirect(preprocessor, raw_df, session_plan)
-                with col_cancel:
-                    if st.button("取消", key="cancel_plan", use_container_width=True):
-                        st.session_state.pop("_current_plan", None)
-                        st.session_state.pop("_raw_data_for_plan", None)
-                        st.rerun()
-
-            elif cached_plan:
-                # 有缓存 → 展示缓存的方案
-                st.info(f"📋 已找到缓存的映射方案（置信度: {cached_plan['confidence']}）")
-                _display_preprocess_plan(cached_plan)
-
-                col_confirm, col_clear = st.columns(2)
-                with col_confirm:
-                    if st.button("✔ 确认并应用", key="apply_cached", use_container_width=True):
-                        _execute_plan_and_redirect(preprocessor, df, cached_plan)
-                with col_clear:
-                    if st.button("🔄 重新识别", key="reanalyze", use_container_width=True):
-                        preprocessor.clear_cache(df.columns.tolist())
-                        st.rerun()
-            else:
-                # 无缓存 → 显示"AI 识别"按钮
-                st.info("💡 点击下方按钮让 AI 自动识别数据列映射关系")
-                if st.button("🤖 AI 智能识别格式", type="primary", use_container_width=True):
-                    _run_ai_preprocessing_flow(preprocessor, df)
-    else:
-        st.caption("AI 智能识别已关闭，将使用默认列名映射。如果数据格式不规范，建议开启此功能。")
+    _render_ai_preprocessing_section(df)
 
     st.divider()
 
@@ -408,13 +429,54 @@ if st.session_state.get("data") is not None:
     with col2:
         if st.button("清空数据", use_container_width=True):
             st.session_state["data"] = None
+            st.session_state["raw_data"] = None
             st.session_state["stock_code"] = ""
             st.session_state["active_indicators"] = []
             st.session_state["subplot_indicator"] = None
             st.session_state["ai_report"] = None
+            st.session_state.pop("_current_plan", None)
+            st.session_state.pop("_raw_data_for_plan", None)
+            st.session_state["ai_preprocess_cache"] = {}
             st.rerun()
+
+elif st.session_state.get("raw_data") is not None:
+    # ─── 原始数据预览（列映射失败，待 AI 识别） ──
+    df = st.session_state["raw_data"]
+    st.subheader("原始数据预览")
+    st.caption("当前数据格式未能自动识别，请使用下方的 AI 智能识别功能进行列映射")
+
+    st.dataframe(
+        df.head(20),
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    # 显示列名信息
+    st.caption(f"检测到列名: {', '.join(list(df.columns))}")
+
+    # ─── AI 预处理区域 ─────────────────────────
+    st.divider()
+    st.subheader("🤖 智能数据识别")
+    _render_ai_preprocessing_section(df)
+
+    st.divider()
+
+    col1, col2 = st.columns([2, 8])
+    with col1:
+        if st.button("清空数据", use_container_width=True):
+            st.session_state["raw_data"] = None
+            st.session_state["data"] = None
+            st.session_state["stock_code"] = ""
+            st.session_state["active_indicators"] = []
+            st.session_state["subplot_indicator"] = None
+            st.session_state["ai_report"] = None
+            st.session_state.pop("_current_plan", None)
+            st.session_state.pop("_raw_data_for_plan", None)
+            st.session_state["ai_preprocess_cache"] = {}
+            st.rerun()
+
 else:
-    st.info("请通过上方三种方式之一输入股票数据")
+    st.info("请通过上方四种方式之一输入股票数据")
 
 # ===== 已保存数据文件浏览 =====
 st.divider()

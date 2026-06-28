@@ -190,9 +190,15 @@ def load_from_tushare(
 
 
 def _process_dataframe(df: pd.DataFrame) -> dict:
-    """处理DataFrame的统一流程：列映射 → 类型转换 → 校验"""
+    """处理DataFrame的统一流程：列映射 → 类型转换 → 校验
+
+    校验失败时，会返回原始数据（raw_data）供 AI 预处理使用。
+    """
     if df is None or df.empty:
         return {"success": False, "error": "数据为空"}
+
+    # 保留原始数据副本，供 AI 预处理使用
+    raw_df = df.copy()
 
     # 列映射
     df = _map_columns(df)
@@ -202,7 +208,12 @@ def _process_dataframe(df: pd.DataFrame) -> dict:
     # 校验
     validation = validate_data(df)
     if not validation["is_valid"]:
-        return {"success": False, "error": "; ".join(validation["errors"])}
+        # 校验失败时，返回原始数据供 AI 智能识别
+        return {
+            "success": False,
+            "error": "; ".join(validation["errors"]),
+            "raw_data": raw_df,  # 原始数据（未映射），供 AI 分析
+        }
 
     return {
         "success": True,
